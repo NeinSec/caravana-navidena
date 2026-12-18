@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Transmitir ubicación · Caravana Navideña</title>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+  :root{--navy:#1B2A59;--mag:#E2007A;--cyan:#0095D9;--green:#2E7D32;--red:#D32F2F;}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:Poppins,system-ui,sans-serif;background:var(--navy);color:#fff;min-height:100vh;padding:18px 16px calc(24px + env(safe-area-inset-bottom))}
+  h1{font-size:20px;font-weight:800}
+  .sub{font-size:13px;opacity:.75;margin:2px 0 16px}
+  .card{background:#fff;color:var(--navy);border-radius:16px;padding:16px;margin-bottom:14px}
+  label{display:block;font-size:12px;font-weight:700;margin:8px 0 4px}
+  input,select{width:100%;font:500 16px Poppins,sans-serif;padding:11px 12px;border:2px solid #d5dbe8;border-radius:10px;color:var(--navy)}
+  button{width:100%;font:800 17px Poppins,sans-serif;border:0;border-radius:14px;padding:16px;margin-top:12px;cursor:pointer;color:#fff;background:var(--mag)}
+  button.sec{background:#e9edf5;color:var(--navy);font-size:14px;padding:12px}
+  button.stop{background:var(--red)}
+  button.fin{background:var(--green)}
+  button:disabled{opacity:.5}
+  .big{font-size:30px;font-weight:800;line-height:1.1}
+  .ok{color:var(--green)}.err{color:var(--red)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+  .grid div{background:#f2f5fa;border-radius:10px;padding:8px 10px;font-size:12px}
+  .grid b{display:block;font-size:17px}
+  .aviso{font-size:13px;line-height:1.4;background:#fff3c4;color:#5a4300;border-radius:12px;padding:10px 12px}
+  #msg{font-size:13px;margin-top:8px;min-height:18px}
+  .dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:#bbb;margin-right:6px;vertical-align:middle}
+  .dot.on{background:var(--red);animation:lat 1.2s infinite}
+  @keyframes lat{50%{opacity:.25}}
+</style>
+</head>
+<body>
+<h1>🎅 Transmitir ubicación</h1>
+<div class="sub">Caravana Navideña · uso exclusivo del equipo en el carro</div>
+
+<div class="card" id="login">
+  <label>Correo</label><input id="correo" type="email" autocomplete="username">
+  <label>Contraseña</label><input id="clave" type="password" autocomplete="current-password">
+  <button id="entrar">Entrar</button>
+  <div id="msgLogin" class="err" style="font-size:13px;margin-top:8px"></div>
+</div>
+
+<div id="panel" hidden>
+  <div class="card">
+    <label>Recorrido de hoy</label>
+    <select id="ruta"></select>
+    <button id="iniciar">▶ Iniciar transmisión</button>
+    <button id="detener" class="stop" hidden>■ Pausar transmisión</button>
+    <div id="msg"></div>
+  </div>
+  <div class="card">
+    <div><span class="dot" id="dot"></span><b id="estadoTx">Sin transmitir</b></div>
+    <div class="grid">
+      <div>Enviadas<b id="nEnv">0</b></div>
+      <div>Última<b id="tUlt">—</b></div>
+      <div>Precisión GPS<b id="prec">—</b></div>
+      <div>Pantalla activa<b id="wl">—</b></div>
+    </div>
+  </div>
+  <div class="aviso">
+    <b>Importante:</b> deja esta página abierta y la pantalla encendida todo el recorrido. Si cambias de app o se bloquea el teléfono, la ubicación deja de enviarse. Lleva el celular conectado a un cargador.
+  </div>
+  <div class="card" style="margin-top:14px">
+    <button id="finalizar" class="fin">🏁 Marcar recorrido terminado</button>
+    <button id="reiniciar" class="sec">Borrar datos de prueba de este recorrido</button>
+    <button id="salir" class="sec">Cerrar sesión</button>
+  </div>
+</div>
+
+<script src="config.js"></script>
+<script src="rutas.js"></script>
+<script type="module">
+const V='10.12.2';
+const {initializeApp} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-app.js`);
+const {getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-auth.js`);
+const {getDatabase, ref, set, remove, serverTimestamp} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-database.js`);
+const $ = id => document.getElementById(id);
+const app = initializeApp(window.FIREBASE_CONFIG);
+const auth = getAuth(app), db = getDatabase(app);
+$('correo').value = window.CORREO_TRANSMISOR || '';
+
+const hoy = new Date().toLocaleDateString('sv-SE',{timeZone:'America/Santiago'});
+Object.entries(window.RUTAS).forEach(([k,r])=>{
+  const o=document.createElement('option'); o.value=k; o.textContent=`${r.fechaTxt} — ${r.nombre}`; if (r.fecha===hoy) o.selected=true; $('ruta').appendChild(o);
+});
+
+$('entrar').onclick = async ()=>{
+  $('msgLogin').textContent='';
+  try { await signInWithEmailAndPassword(auth, $('correo').value.trim(), $('clave').value); }
+  catch(e){ $('msgLogin').textContent = 'No se pudo entrar: revisa correo y contraseña.'; }
+};
+onAuthStateChanged(auth, u => { $('login').hidden = !!u; $('panel').hidden = !u; });
+$('salir').onclick = ()=>{ detener(); signOut(auth); };
+
+let watch=null, wake=null, ultimoEnvio=0, n=0, ultimaPos=null;
+const ruta = () => $('ruta').value;
+const msg = (t,c='') => { $('msg').textContent=t; $('msg').className=c; };
+
+async function pedirPantalla(){
+  try { if ('wakeLock' in navigator){ wake = await navigator.wakeLock.request('screen'); $('wl').textContent='Sí'; wake.addEventListener('release',()=>{$('wl').textContent='No';}); } else $('wl').textContent='No disponible'; }
+  catch(e){ $('wl').textContent='No'; }
+}
+document.addEventListener('visibilitychange', ()=>{ if (document.visibilityState==='visible' && watch!==null) pedirPantalla(); });
+
+async function enviar(p){
+  const now = Date.now();
+  if (now - ultimoEnvio < 5000) return;
+  ultimoEnvio = now;
+  try {
+    await set(ref(db, `caravana/${ruta()}/pos`), {lat:+p.coords.latitude.toFixed(6), lng:+p.coords.longitude.toFixed(6),
+      acc:Math.round(p.coords.accuracy||0), ts:serverTimestamp()});
+    n++; $('nEnv').textContent=n; $('tUlt').textContent=new Date().toLocaleTimeString('es-CL');
+    msg('Transmitiendo en vivo ✔','ok');
+  } catch(e){ msg('Error al enviar: '+(e.code||e.message)+'. Revisa la conexión de datos.','err'); }
+}
+
+$('iniciar').onclick = async ()=>{
+  if (!('geolocation' in navigator)) { msg('Este teléfono no permite usar el GPS en el navegador.','err'); return; }
+  msg('Activando GPS…');
+  try { await set(ref(db, `caravana/${ruta()}/estado`), 'en_ruta'); }
+  catch(e){ msg('Sin permiso para transmitir con esta cuenta ('+(e.code||'error')+').','err'); return; }
+  await pedirPantalla();
+  watch = navigator.geolocation.watchPosition(p=>{
+      ultimaPos=p; $('prec').textContent = Math.round(p.coords.accuracy)+' m'; enviar(p);
+    }, e=>{ msg(e.code===1 ? 'Debes permitir el acceso a la ubicación para este sitio.' : 'GPS sin señal, reintentando…','err'); },
+    {enableHighAccuracy:true, maximumAge:3000, timeout:20000});
+  // reenvío periódico aunque el carro esté detenido (mantiene "en vivo")
+  window._hb = setInterval(()=>{ if (ultimaPos) { ultimoEnvio = 0; enviar(ultimaPos); } }, 20000);
+  $('iniciar').hidden=true; $('detener').hidden=false; $('ruta').disabled=true;
+  $('dot').classList.add('on'); $('estadoTx').textContent='Transmitiendo';
+};
+function detener(){
+  if (watch!==null) navigator.geolocation.clearWatch(watch); watch=null;
+  clearInterval(window._hb); if (wake) { wake.release(); wake=null; }
+  $('iniciar').hidden=false; $('detener').hidden=true; $('ruta').disabled=false;
+  $('dot').classList.remove('on'); $('estadoTx').textContent='Sin transmitir';
+}
+$('detener').onclick = ()=>{ detener(); msg('Transmisión en pausa. La página pública mostrará "buscando señal".'); };
+$('finalizar').onclick = async ()=>{
+  if (!confirm('¿Marcar el recorrido como terminado? La página pública mostrará que la caravana terminó.')) return;
+  detener(); await set(ref(db, `caravana/${ruta()}/estado`), 'finalizada'); msg('Recorrido marcado como terminado 🏁','ok');
+};
+$('reiniciar').onclick = async ()=>{
+  if (!confirm('¿Borrar la ubicación y el estado guardados de este recorrido? Úsalo solo después de una prueba.')) return;
+  detener(); await remove(ref(db, `caravana/${ruta()}`)); n=0; $('nEnv').textContent='0'; msg('Datos de prueba borrados.','ok');
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "caravana": {
+      ".read": true,
+      "$ruta": {
+        ".write": "auth != null && auth.token.email == 'caravana@lapintana.cl' && ($ruta == 'elroble' || $ruta == 'santotomas')",
+        "pos": {
+          ".validate": "newData.hasChildren(['lat','lng','ts']) && newData.child('lat').isNumber() && newData.child('lng').isNumber() && newData.child('ts').val() == now"
+        },
+        "estado": {
+          ".validate": "newData.isString() && (newData.val() == 'en_ruta' || newData.val() == 'finalizada')"
+        },
+        "$otro": { ".validate": "$otro == 'pos' || $otro == 'estado'" }
+      }
+    }
+  }
+}

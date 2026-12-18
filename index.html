@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Caravana Navideña en vivo · La Pintana</title>
+<meta name="description" content="Sigue en vivo el recorrido de la Caravana Navideña por los barrios de La Pintana.">
+<meta property="og:title" content="Caravana Navideña EN VIVO · La Pintana">
+<meta property="og:description" content="Mira por dónde va la caravana del Viejito Pascuero y sal a saludarla.">
+<meta property="og:image" content="img/navidad-la-pintana.png">
+<meta name="theme-color" content="#0095D9">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="lib/leaflet/leaflet.css">
+<style>
+  :root{--navy:#1B2A59;--mag:#E2007A;--cyan:#0095D9;--green:#2E7D32;--red:#D32F2F;}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;font-family:Poppins,system-ui,sans-serif;color:var(--navy);background:#fff}
+  #app{position:fixed;inset:0;display:flex;flex-direction:column}
+  header{position:relative;z-index:500;background:var(--cyan);padding:10px 14px 18px;text-align:center;
+    border-bottom-left-radius:50% 22px;border-bottom-right-radius:50% 22px;box-shadow:0 4px 14px rgba(27,42,89,.25)}
+  header img{height:54px;max-width:92%;object-fit:contain}
+  .titulo{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:2px;flex-wrap:wrap}
+  .titulo h1{font-size:19px;font-weight:800;color:#fff;letter-spacing:.3px;text-shadow:0 1px 0 rgba(27,42,89,.35)}
+  .vivo{display:inline-flex;align-items:center;gap:6px;background:var(--red);color:#fff;font-weight:800;font-size:12px;
+    padding:3px 10px;border-radius:99px;letter-spacing:.8px}
+  .vivo i{width:8px;height:8px;border-radius:50%;background:#fff;animation:lat 1.2s infinite}
+  .vivo.off{background:#8a93ad}.vivo.off i{animation:none;opacity:.6}
+  @keyframes lat{0%,100%{opacity:1}50%{opacity:.25}}
+  .rutas{display:flex;gap:6px;justify-content:center;margin-top:8px;flex-wrap:wrap}
+  .rutas button{font:600 12px Poppins,sans-serif;border:0;border-radius:99px;padding:5px 12px;background:rgba(255,255,255,.85);color:var(--navy);cursor:pointer}
+  .rutas button.on{background:var(--mag);color:#fff}
+  #map{flex:1;margin-top:-18px;z-index:1}
+  .leaflet-container{background:#eef3f8;font-family:Poppins,sans-serif}
+  .tiles{filter:saturate(.55) brightness(1.04) contrast(.95)}
+  .pill{background:var(--navy);color:#fff;font-weight:700;font-size:13px;padding:4px 12px;border-radius:99px;white-space:nowrap;
+    box-shadow:0 2px 6px rgba(0,0,0,.25);transform:translate(-50%,-50%);display:inline-block}
+  .pill.partida{background:var(--green);font-size:11px;transform:translate(-50%,-150%)}.pill.llegada{background:var(--red);font-size:11px;transform:translate(-50%,-150%)}
+  .pin{width:12px;height:12px;border-radius:50%;border:3px solid #fff;transform:translate(-50%,-50%);box-shadow:0 1px 4px rgba(0,0,0,.4)}
+  .pill.actual{background:var(--mag)}
+  .carro{position:relative;width:54px;height:54px;transform:translate(-50%,-50%)}
+  .carro .halo{position:absolute;inset:0;border-radius:50%;background:rgba(226,0,122,.35);animation:halo 1.8s ease-out infinite}
+  .carro .bola{position:absolute;inset:7px;border-radius:50%;background:var(--mag);border:3px solid #fff;display:flex;align-items:center;justify-content:center;
+    font-size:22px;box-shadow:0 3px 10px rgba(0,0,0,.35)}
+  .carro.stale .halo{display:none}.carro.stale .bola{background:#8a93ad}
+  @keyframes halo{0%{transform:scale(.6);opacity:.9}100%{transform:scale(1.9);opacity:0}}
+  #panel{position:absolute;left:10px;right:10px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:600;background:#fff;border-radius:18px;
+    padding:12px 16px;box-shadow:0 6px 24px rgba(27,42,89,.28);max-width:520px;margin:0 auto}
+  #estado{font-weight:800;font-size:17px;line-height:1.25}
+  #detalle{font-size:13px;color:#4a5578;margin-top:3px;line-height:1.35}
+  .barra{height:8px;background:#e6ebf3;border-radius:99px;margin-top:10px;overflow:hidden}
+  .barra div{height:100%;width:0;background:linear-gradient(90deg,var(--mag),#ff4fa6);border-radius:99px;transition:width .8s}
+  .sect{display:flex;justify-content:space-between;font-size:11px;font-weight:700;margin-top:4px;color:#8a93ad}
+  .sect span.on{color:var(--mag)}
+  #centrar{position:absolute;right:12px;bottom:calc(150px + env(safe-area-inset-bottom));z-index:600;border:0;background:#fff;color:var(--navy);
+    font:700 12px Poppins,sans-serif;padding:9px 13px;border-radius:99px;box-shadow:0 3px 12px rgba(27,42,89,.3);cursor:pointer}
+  .demo{position:absolute;top:8px;left:8px;z-index:700;background:#ffd54f;color:#5a4300;font:700 11px Poppins,sans-serif;padding:3px 9px;border-radius:6px}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <img src="img/navidad-la-pintana.png" alt="La Navidad se vive en La Pintana">
+    <div class="titulo"><h1>Caravana Navideña</h1><span id="vivo" class="vivo off"><i></i>EN VIVO</span></div>
+    <div class="rutas" id="rutas"></div>
+  </header>
+  <div id="map"></div>
+  <button id="centrar" hidden>📍 Ver la caravana</button>
+  <div id="panel">
+    <div id="estado">Cargando recorrido…</div>
+    <div id="detalle"></div>
+    <div class="barra"><div id="avance"></div></div>
+    <div class="sect" id="sect"></div>
+  </div>
+</div>
+<script src="lib/leaflet/leaflet.js"></script>
+<script src="config.js"></script>
+<script src="rutas.js"></script>
+<script type="module">
+const qs = new URLSearchParams(location.search);
+const DEMO = qs.has('demo');
+const RUTAS = window.RUTAS;
+const $ = id => document.getElementById(id);
+
+// ---------- ruta por defecto: según la fecha de hoy ----------
+function rutaPorFecha(){
+  const hoy = new Date().toLocaleDateString('sv-SE', {timeZone:'America/Santiago'});
+  const k = Object.keys(RUTAS).find(k => RUTAS[k].fecha === hoy);
+  if (k) return k;
+  const fut = Object.keys(RUTAS).filter(k => RUTAS[k].fecha > hoy).sort((a,b)=>RUTAS[a].fecha.localeCompare(RUTAS[b].fecha));
+  return fut[0] || Object.keys(RUTAS)[0];
+}
+let rutaId = RUTAS[qs.get('ruta')] ? qs.get('ruta') : rutaPorFecha();
+
+// ---------- mapa ----------
+const map = L.map('map', {zoomControl:false, attributionControl:true});
+L.control.zoom({position:'topright'}).addTo(map);
+L.tileLayer(window.TILES_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, className:'tiles',
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+}).addTo(map);
+if (DEMO) { const d=document.createElement('div'); d.className='demo'; d.textContent='MODO DEMOSTRACIÓN'; $('app').appendChild(d); }
+
+let offset = 0;
+let capa = L.layerGroup().addTo(map), hecho, carro, R, cum, seguir = true, avance = 0, ultimo = null, estadoRuta = null;
+const div = (cls, html) => L.divIcon({className:'', html:`<div class="${cls}">${html}</div>`, iconSize:[0,0]});
+
+// distancias locales en metros
+const K = 111320, cosL = Math.cos(-33.575*Math.PI/180);
+const xy = p => [p[1]*K*cosL, p[0]*K];
+function prepararRuta(){
+  R = RUTAS[rutaId];
+  cum = [0];
+  for (let i=1;i<R.pts.length;i++){ const a=xy(R.pts[i-1]), b=xy(R.pts[i]); cum.push(cum[i-1]+Math.hypot(b[0]-a[0], b[1]-a[1])); }
+}
+function puntoEn(d){ // punto a d metros desde la partida
+  d = Math.max(0, Math.min(d, cum[cum.length-1]));
+  let i = 1; while (i < cum.length-1 && cum[i] < d) i++;
+  const t = (d-cum[i-1])/((cum[i]-cum[i-1])||1), a=R.pts[i-1], b=R.pts[i];
+  return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t];
+}
+function proyectar(p, desde, hasta){ // distancia a lo largo de la ruta más cercana a p, dentro de una ventana
+  const P = xy(p); let best = {d:Infinity, s:0};
+  for (let i=1;i<R.pts.length;i++){
+    if (cum[i] < desde || cum[i-1] > hasta) continue;
+    const A=xy(R.pts[i-1]), B=xy(R.pts[i]), vx=B[0]-A[0], vy=B[1]-A[1], L2=vx*vx+vy*vy||1;
+    let t=((P[0]-A[0])*vx+(P[1]-A[1])*vy)/L2; t=Math.max(0,Math.min(1,t));
+    const dx=A[0]+vx*t-P[0], dy=A[1]+vy*t-P[1], dd=Math.hypot(dx,dy);
+    if (dd < best.d) best = {d:dd, s:cum[i-1]+(cum[i]-cum[i-1])*t};
+  }
+  return best;
+}
+function sectorEn(d){
+  let k = 0; R.sectores.forEach((s,i)=>{ if (d >= cum[s.desde]) k = i; }); return k;
+}
+
+function dibujarRuta(){
+  capa.clearLayers();
+  L.polyline(R.pts, {color:'#fff', weight:10, opacity:.9, lineJoin:'round'}).addTo(capa);
+  L.polyline(R.pts, {color:'#E2007A', weight:5, opacity:.35, lineJoin:'round', dashArray:'2 9', lineCap:'round'}).addTo(capa);
+  hecho = L.polyline([], {color:'#E2007A', weight:6, opacity:1, lineJoin:'round'}).addTo(capa);
+  R.sectores.forEach((s,i)=>{
+    const a = cum[s.desde], b = i+1<R.sectores.length ? cum[R.sectores[i+1].desde] : cum[cum.length-1];
+    s._m = L.marker(puntoEn((a+b)/2), {icon:div('pill', s.nombre), interactive:false}).addTo(capa);
+  });
+  L.marker(R.pts[0], {icon:div('pin" style="background:#2E7D32','')}).addTo(capa);
+  L.marker(R.pts[R.pts.length-1], {icon:div('pin" style="background:#D32F2F','')}).addTo(capa);
+  L.marker(R.pts[0], {icon:div('pill partida','Partida')}).addTo(capa);
+  L.marker(R.pts[R.pts.length-1], {icon:div('pill llegada','Llegada')}).addTo(capa);
+  carro = L.marker(R.pts[0], {icon:div('carro', '<span class="halo"></span><span class="bola">🎅</span>'), zIndexOffset:1000});
+  map.fitBounds(L.latLngBounds(R.pts), {padding:[30,30], paddingBottomRight:[30,150]});
+  $('sect').innerHTML = '';
+  R.sectores.forEach(s=>{ const e=document.createElement('span'); e.textContent=s.nombre; $('sect').appendChild(e); });
+  avance = 0; ultimo = null; estadoRuta = null;
+  pintar();
+}
+
+function hace(seg){
+  if (seg < 15) return 'recién';
+  if (seg < 60) return `hace ${Math.round(seg)} s`;
+  const m = Math.round(seg/60); return `hace ${m} min`;
+}
+function pintar(){
+  const L_total = cum[cum.length-1];
+  const ahora = Date.now() + offset;
+  const sinSenal = window.SEGUNDOS_SIN_SENAL || 90;
+  const edad = ultimo ? (ahora - ultimo.ts)/1000 : Infinity;
+  const enVivo = ultimo && edad < sinSenal && estadoRuta !== 'finalizada';
+  $('vivo').className = 'vivo' + (enVivo ? '' : ' off');
+  const k = sectorEn(avance);
+  [...$('sect').children].forEach((e,i)=>e.classList.toggle('on', ultimo && i===k && estadoRuta!=='finalizada'));
+  R.sectores.forEach((s,i)=>{ const el = s._m.getElement(); if (el) el.firstChild.classList.toggle('actual', !!ultimo && i===k && estadoRuta!=='finalizada'); });
+  $('avance').style.width = (estadoRuta==='finalizada' ? 100 : Math.round(100*avance/L_total)) + '%';
+  if (estadoRuta === 'finalizada'){
+    $('estado').textContent = '¡La caravana terminó su recorrido!';
+    $('detalle').textContent = `Gracias por acompañarnos en ${R.nombre}. ¡La Navidad se vive en La Pintana!`;
+  } else if (!ultimo){
+    $('estado').textContent = `${R.fechaTxt} · desde las ${R.hora} hrs.`;
+    $('detalle').textContent = `Recorre ${R.nombre}. Cuando parta, aquí verás en vivo por dónde va.`;
+  } else if (!enVivo){
+    $('estado').textContent = 'Buscando señal de la caravana…';
+    $('detalle').textContent = `Última ubicación ${hace(edad)} en el sector ${R.sectores[k].nombre}.`;
+  } else {
+    const sig = R.sectores[k+1];
+    $('estado').textContent = `Va por el sector ${R.sectores[k].nombre}`;
+    $('detalle').textContent = (sig ? `Luego pasa por ${sig.nombre}. ` : 'Último tramo del recorrido. ') + `Actualizado ${hace(edad)}.`;
+  }
+  if (carro && carro.getElement()) carro.getElement().firstChild.classList.toggle('stale', !enVivo);
+}
+
+function nuevaPosicion(p){ // p = {lat,lng,ts}
+  const pos = [p.lat, p.lng];
+  let b = proyectar(pos, avance-250, avance+2500);
+  if (b.d > 150) { const g = proyectar(pos, 0, Infinity); if (g.d < b.d) b = g; }
+  if (b.d < 400 && (b.s >= avance - 300)) avance = Math.max(avance, b.s) ;
+  ultimo = p;
+  // tramo recorrido
+  const tr = []; for (let i=0;i<R.pts.length && cum[i] <= avance;i++) tr.push(R.pts[i]);
+  tr.push(puntoEn(avance)); hecho.setLatLngs(tr);
+  if (!map.hasLayer(carro)) carro.addTo(map);
+  carro.setLatLng(pos);
+  $('centrar').hidden = false;
+  if (seguir) map.panTo(pos, {animate:true});
+  pintar();
+}
+
+// ---------- selector de ruta ----------
+function botones(){
+  $('rutas').innerHTML='';
+  Object.entries(RUTAS).forEach(([k,r])=>{
+    const b=document.createElement('button'); b.textContent = r.fechaTxt.split(' ').slice(0,2).join(' '); b.title = r.nombre;
+    b.className = k===rutaId?'on':''; b.onclick=()=>{ if(k!==rutaId){ rutaId=k; botones(); iniciar(); } };
+    $('rutas').appendChild(b);
+  });
+}
+$('centrar').onclick = ()=>{ seguir = true; if (ultimo) map.setView([ultimo.lat, ultimo.lng], Math.max(map.getZoom(), 16)); };
+map.on('dragstart', ()=>{ seguir = false; });
+setInterval(()=>{ if (R) pintar(); }, 5000);
+
+// ---------- datos en vivo ----------
+let desuscribir = null, demoTimer = null;
+async function iniciar(){
+  if (desuscribir) { desuscribir(); desuscribir = null; }
+  if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
+  if (carro && map.hasLayer(carro)) map.removeLayer(carro);
+  prepararRuta(); dibujarRuta();
+  if (DEMO){ // recorre la ruta en ~2 minutos
+    let d = 0; const v = cum[cum.length-1]/120;
+    demoTimer = setInterval(()=>{ d += v*2; if (d > cum[cum.length-1]) { estadoRuta='finalizada'; pintar(); clearInterval(demoTimer); return; }
+      const q = puntoEn(d); nuevaPosicion({lat:q[0]+(Math.random()-.5)*0.00008, lng:q[1]+(Math.random()-.5)*0.00008, ts:Date.now()}); }, 2000);
+    return;
+  }
+  const cfg = window.FIREBASE_CONFIG || {};
+  if (!cfg.apiKey || cfg.apiKey.includes('PEGAR')) { $('detalle').textContent += ' (Falta configurar Firebase en config.js)'; return; }
+  const V = '10.12.2';
+  const {initializeApp, getApps} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-app.js`);
+  const {getDatabase, ref, onValue} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-database.js`);
+  const app = getApps()[0] || initializeApp(cfg);
+  const db = getDatabase(app);
+  const id = rutaId;
+  onValue(ref(db, '.info/serverTimeOffset'), s => { offset = s.val() || 0; });
+  const u1 = onValue(ref(db, `caravana/${id}/estado`), s => { if (id!==rutaId) return; estadoRuta = s.val(); pintar(); });
+  const u2 = onValue(ref(db, `caravana/${id}/pos`), s => {
+    if (id!==rutaId) return; const p = s.val();
+    if (p && typeof p.lat === 'number' && typeof p.lng === 'number' && typeof p.ts === 'number') nuevaPosicion(p);
+  });
+  desuscribir = () => { u1(); u2(); };
+}
+botones(); iniciar();
+</script>
+</body>
+</html>
