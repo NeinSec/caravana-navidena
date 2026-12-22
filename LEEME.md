@@ -33,3 +33,11 @@ Sube la carpeta completa (index.html, transmitir.html, config.js, rutas.js, img/
 ## Privacidad
 
 La base de datos guarda solo la última posición del carro y el estado del recorrido (no guarda historial ni datos de personas). Al día siguiente se pueden borrar desde la página del carro o desde la consola.
+
+## Señal débil (actualización 22 dic)
+
+- Si el carro pierde señal, el mapa público **no se desconecta**: mantiene el carro en la última posición y lo hace avanzar sobre el recorrido a la velocidad que traía (máximo 8 minutos o 1,8 km). Al volver la señal se corrige suavemente.
+- El celular del carro calcula su avance y velocidad sobre el recorrido y los envía junto con la ubicación.
+- Sin datos móviles, el celular guarda solo la ubicación más reciente y la envía apenas vuelve la señal (indicadores «Conexión» y «Pendientes»).
+- Si se recarga la página del carro a mitad de recorrido, retoma el avance guardado.
+- «Borrar datos de prueba» pide escribir BORRAR para evitar borrados accidentales durante la caravana.

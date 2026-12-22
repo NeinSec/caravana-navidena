@@ -76,6 +76,7 @@
 <script src="lib/leaflet/leaflet.js"></script>
 <script src="config.js"></script>
 <script src="rutas.js"></script>
+<script src="ruta-util.js"></script>
 <script type="module">
 const qs = new URLSearchParams(location.search);
 const DEMO = qs.has('demo');
@@ -102,37 +103,16 @@ L.tileLayer(window.TILES_URL || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
 if (DEMO) { const d=document.createElement('div'); d.className='demo'; d.textContent='MODO DEMOSTRACIÓN'; $('app').appendChild(d); }
 
 let offset = 0;
-let capa = L.layerGroup().addTo(map), hecho, carro, R, cum, seguir = true, avance = 0, ultimo = null, estadoRuta = null;
+let capa = L.layerGroup().addTo(map), hecho, carro, R, RU, seguir = true, ultimo = null, estadoRuta = null;
+// avance real (último dato recibido), velocidad estimada y avance mostrado (con estimación)
+let sReal = 0, vel = 0, sVista = 0, hist = [];
 const div = (cls, html) => L.divIcon({className:'', html:`<div class="${cls}">${html}</div>`, iconSize:[0,0]});
+const SENAL_OK = 45;            // s: hasta aquí el dato se considera actual
+const MAX_ESTIMAR = 8*60;       // s: tiempo máximo que se estima el avance sin señal
+const MAX_ADELANTO = 1800;      // m: lo máximo que se adelanta la estimación
+const V_MAX = 6;                // m/s (~22 km/h)
 
-// distancias locales en metros
-const K = 111320, cosL = Math.cos(-33.575*Math.PI/180);
-const xy = p => [p[1]*K*cosL, p[0]*K];
-function prepararRuta(){
-  R = RUTAS[rutaId];
-  cum = [0];
-  for (let i=1;i<R.pts.length;i++){ const a=xy(R.pts[i-1]), b=xy(R.pts[i]); cum.push(cum[i-1]+Math.hypot(b[0]-a[0], b[1]-a[1])); }
-}
-function puntoEn(d){ // punto a d metros desde la partida
-  d = Math.max(0, Math.min(d, cum[cum.length-1]));
-  let i = 1; while (i < cum.length-1 && cum[i] < d) i++;
-  const t = (d-cum[i-1])/((cum[i]-cum[i-1])||1), a=R.pts[i-1], b=R.pts[i];
-  return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t];
-}
-function proyectar(p, desde, hasta){ // distancia a lo largo de la ruta más cercana a p, dentro de una ventana
-  const P = xy(p); let best = {d:Infinity, s:0};
-  for (let i=1;i<R.pts.length;i++){
-    if (cum[i] < desde || cum[i-1] > hasta) continue;
-    const A=xy(R.pts[i-1]), B=xy(R.pts[i]), vx=B[0]-A[0], vy=B[1]-A[1], L2=vx*vx+vy*vy||1;
-    let t=((P[0]-A[0])*vx+(P[1]-A[1])*vy)/L2; t=Math.max(0,Math.min(1,t));
-    const dx=A[0]+vx*t-P[0], dy=A[1]+vy*t-P[1], dd=Math.hypot(dx,dy);
-    if (dd < best.d) best = {d:dd, s:cum[i-1]+(cum[i]-cum[i-1])*t};
-  }
-  return best;
-}
-function sectorEn(d){
-  let k = 0; R.sectores.forEach((s,i)=>{ if (d >= cum[s.desde]) k = i; }); return k;
-}
+function prepararRuta(){ R = RUTAS[rutaId]; RU = new Ruta(R); }
 
 function dibujarRuta(){
   capa.clearLayers();
@@ -140,8 +120,8 @@ function dibujarRuta(){
   L.polyline(R.pts, {color:'#E2007A', weight:5, opacity:.35, lineJoin:'round', dashArray:'2 9', lineCap:'round'}).addTo(capa);
   hecho = L.polyline([], {color:'#E2007A', weight:6, opacity:1, lineJoin:'round'}).addTo(capa);
   R.sectores.forEach((s,i)=>{
-    const a = cum[s.desde], b = i+1<R.sectores.length ? cum[R.sectores[i+1].desde] : cum[cum.length-1];
-    s._m = L.marker(puntoEn((a+b)/2), {icon:div('pill', s.nombre), interactive:false}).addTo(capa);
+    const a = RU.cum[s.desde], b = i+1<R.sectores.length ? RU.cum[R.sectores[i+1].desde] : RU.L;
+    s._m = L.marker(RU.puntoEn((a+b)/2), {icon:div('pill', s.nombre), interactive:false}).addTo(capa);
   });
   L.marker(R.pts[0], {icon:div('pin" style="background:#2E7D32','')}).addTo(capa);
   L.marker(R.pts[R.pts.length-1], {icon:div('pin" style="background:#D32F2F','')}).addTo(capa);
@@ -151,7 +131,7 @@ function dibujarRuta(){
   map.fitBounds(L.latLngBounds(R.pts), {padding:[30,30], paddingBottomRight:[30,150]});
   $('sect').innerHTML = '';
   R.sectores.forEach(s=>{ const e=document.createElement('span'); e.textContent=s.nombre; $('sect').appendChild(e); });
-  avance = 0; ultimo = null; estadoRuta = null;
+  sReal = 0; vel = 0; sVista = 0; hist = []; ultimo = null; estadoRuta = null;
   pintar();
 }
 
@@ -160,49 +140,92 @@ function hace(seg){
   if (seg < 60) return `hace ${Math.round(seg)} s`;
   const m = Math.round(seg/60); return `hace ${m} min`;
 }
+const ahora = () => Date.now() + offset;
+const edadDato = () => ultimo ? Math.max(0, (ahora() - ultimo.ts)/1000) : Infinity;
+
+// avance objetivo: el último real, más lo que habría avanzado a la velocidad que traía
+function objetivo(){
+  const e = edadDato();
+  if (!ultimo || estadoRuta === 'finalizada') return sReal;
+  const t = Math.min(e, MAX_ESTIMAR);
+  return Math.min(RU.L, sReal + Math.min(MAX_ADELANTO, vel * t));
+}
+
 function pintar(){
-  const L_total = cum[cum.length-1];
-  const ahora = Date.now() + offset;
-  const sinSenal = window.SEGUNDOS_SIN_SENAL || 90;
-  const edad = ultimo ? (ahora - ultimo.ts)/1000 : Infinity;
-  const enVivo = ultimo && edad < sinSenal && estadoRuta !== 'finalizada';
-  $('vivo').className = 'vivo' + (enVivo ? '' : ' off');
-  const k = sectorEn(avance);
-  [...$('sect').children].forEach((e,i)=>e.classList.toggle('on', ultimo && i===k && estadoRuta!=='finalizada'));
-  R.sectores.forEach((s,i)=>{ const el = s._m.getElement(); if (el) el.firstChild.classList.toggle('actual', !!ultimo && i===k && estadoRuta!=='finalizada'); });
-  $('avance').style.width = (estadoRuta==='finalizada' ? 100 : Math.round(100*avance/L_total)) + '%';
-  if (estadoRuta === 'finalizada'){
+  const e = edadDato();
+  const fin = estadoRuta === 'finalizada';
+  const actual = ultimo && e < SENAL_OK;
+  const estimando = ultimo && !actual && e < MAX_ESTIMAR && !fin;
+  const perdido = ultimo && e >= MAX_ESTIMAR && !fin;
+  $('vivo').className = 'vivo' + ((actual || estimando) && !fin ? '' : ' off');
+  const k = RU.sectorEn(sVista);
+  [...$('sect').children].forEach((el,i)=>el.classList.toggle('on', !!ultimo && i===k && !fin));
+  R.sectores.forEach((s,i)=>{ const el = s._m.getElement(); if (el) el.firstChild.classList.toggle('actual', !!ultimo && i===k && !fin); });
+  $('avance').style.width = (fin ? 100 : Math.round(100*sVista/RU.L)) + '%';
+  const sig = R.sectores[k+1];
+  if (fin){
     $('estado').textContent = '¡La caravana terminó su recorrido!';
     $('detalle').textContent = `Gracias por acompañarnos en ${R.nombre}. ¡La Navidad se vive en La Pintana!`;
   } else if (!ultimo){
     $('estado').textContent = `${R.fechaTxt} · desde las ${R.hora} hrs.`;
     $('detalle').textContent = `Recorre ${R.nombre}. Cuando parta, aquí verás en vivo por dónde va.`;
-  } else if (!enVivo){
-    $('estado').textContent = 'Buscando señal de la caravana…';
-    $('detalle').textContent = `Última ubicación ${hace(edad)} en el sector ${R.sectores[k].nombre}.`;
-  } else {
-    const sig = R.sectores[k+1];
+  } else if (actual){
     $('estado').textContent = `Va por el sector ${R.sectores[k].nombre}`;
-    $('detalle').textContent = (sig ? `Luego pasa por ${sig.nombre}. ` : 'Último tramo del recorrido. ') + `Actualizado ${hace(edad)}.`;
+    $('detalle').textContent = (sig ? `Luego pasa por ${sig.nombre}. ` : 'Último tramo del recorrido. ') + `Actualizado ${hace(e)}.`;
+  } else if (estimando){
+    $('estado').textContent = `Va por el sector ${R.sectores[k].nombre}`;
+    $('detalle').textContent = (sig ? `Luego pasa por ${sig.nombre}. ` : 'Último tramo del recorrido. ') +
+      (vel > 0.3 ? 'Posición aproximada por señal débil.' : `Última señal ${hace(e)}.`);
+  } else if (perdido){
+    $('estado').textContent = `Cerca del sector ${R.sectores[k].nombre}`;
+    $('detalle').textContent = `Recuperando señal de la caravana… última ubicación ${hace(e)}.`;
   }
-  if (carro && carro.getElement()) carro.getElement().firstChild.classList.toggle('stale', !enVivo);
+  if (carro && carro.getElement()) carro.getElement().firstChild.classList.toggle('stale', !!perdido);
 }
 
-function nuevaPosicion(p){ // p = {lat,lng,ts}
-  const pos = [p.lat, p.lng];
-  let b = proyectar(pos, avance-250, avance+2500);
-  if (b.d > 150) { const g = proyectar(pos, 0, Infinity); if (g.d < b.d) b = g; }
-  if (b.d < 400 && (b.s >= avance - 300)) avance = Math.max(avance, b.s) ;
-  ultimo = p;
-  // tramo recorrido
-  const tr = []; for (let i=0;i<R.pts.length && cum[i] <= avance;i++) tr.push(R.pts[i]);
-  tr.push(puntoEn(avance)); hecho.setLatLngs(tr);
-  if (!map.hasLayer(carro)) carro.addTo(map);
-  carro.setLatLng(pos);
+function dibujarAvance(){
+  const tr = []; for (let i=0;i<R.pts.length && RU.cum[i] <= sVista;i++) tr.push(R.pts[i]);
+  const q = RU.puntoEn(sVista); tr.push(q); hecho.setLatLngs(tr);
+  if (ultimo){
+    if (!map.hasLayer(carro)) carro.addTo(map);
+    carro.setLatLng(q);
+  }
+  return q;
+}
+
+// recibe un dato {lat,lng,ts, s?, v?}
+function nuevaPosicion(p){
+  const r = RU.avanzar([p.lat, p.lng], sReal);
+  let s = r.s;
+  if (typeof p.s === 'number' && p.s >= 0 && p.s <= RU.L + 50) s = Math.max(sReal, p.s); // avance calculado en el carro
+  const primera = !ultimo;
+  // velocidad: la que manda el carro, o calculada con los últimos datos (ventana 3 min)
+  hist.push({t: p.ts, s}); hist = hist.filter(h => p.ts - h.t <= 180000);
+  let v = 0;
+  if (typeof p.v === 'number') v = p.v;
+  else if (hist.length > 1){ const h0 = hist[0], dt = (p.ts - h0.t)/1000; if (dt > 20) v = (s - h0.s)/dt; }
+  vel = Math.max(0, Math.min(V_MAX, v));
+  sReal = s; ultimo = p;
+  if (primera) { sVista = objetivo(); const q = dibujarAvance(); map.setView(q, Math.max(map.getZoom(), 15)); }
   $('centrar').hidden = false;
-  if (seguir) map.panTo(pos, {animate:true});
   pintar();
 }
+
+// animación suave del carro hacia el avance objetivo (también cuando no llega señal)
+let tPrev = performance.now();
+function animar(t){
+  const dt = Math.min(1, (t - tPrev)/1000); tPrev = t;
+  if (R && ultimo){
+    const obj = objetivo();
+    if (obj >= sVista) sVista += Math.min(obj - sVista, Math.max(8, (obj - sVista) * 2.5) * dt);
+    else if (sVista - obj > 400) sVista = obj;                       // salto grande: corregir de inmediato
+    else sVista -= Math.min(sVista - obj, 3 * dt);                   // nos adelantamos: retroceder despacio
+    const q = dibujarAvance();
+    if (seguir && map.getBounds && !map.getBounds().pad(-0.25).contains(q)) map.panTo(q, {animate:true});
+  }
+  requestAnimationFrame(animar);
+}
+requestAnimationFrame(animar);
 
 // ---------- selector de ruta ----------
 function botones(){
@@ -213,9 +236,9 @@ function botones(){
     $('rutas').appendChild(b);
   });
 }
-$('centrar').onclick = ()=>{ seguir = true; if (ultimo) map.setView([ultimo.lat, ultimo.lng], Math.max(map.getZoom(), 16)); };
+$('centrar').onclick = ()=>{ seguir = true; if (ultimo) map.setView(RU.puntoEn(sVista), Math.max(map.getZoom(), 16)); };
 map.on('dragstart', ()=>{ seguir = false; });
-setInterval(()=>{ if (R) pintar(); }, 5000);
+setInterval(()=>{ if (R) pintar(); }, 2000);
 
 // ---------- datos en vivo ----------
 let desuscribir = null, demoTimer = null;
@@ -224,10 +247,12 @@ async function iniciar(){
   if (demoTimer) { clearInterval(demoTimer); demoTimer = null; }
   if (carro && map.hasLayer(carro)) map.removeLayer(carro);
   prepararRuta(); dibujarRuta();
-  if (DEMO){ // recorre la ruta en ~2 minutos
-    let d = 0; const v = cum[cum.length-1]/120;
-    demoTimer = setInterval(()=>{ d += v*2; if (d > cum[cum.length-1]) { estadoRuta='finalizada'; pintar(); clearInterval(demoTimer); return; }
-      const q = puntoEn(d); nuevaPosicion({lat:q[0]+(Math.random()-.5)*0.00008, lng:q[1]+(Math.random()-.5)*0.00008, ts:Date.now()}); }, 2000);
+  if (DEMO){ // recorre la ruta en ~3 minutos, con cortes de señal
+    let d = 0, t0 = Date.now(); const v = RU.L/180;
+    demoTimer = setInterval(()=>{ d += v*2; if (d > RU.L) { estadoRuta='finalizada'; pintar(); clearInterval(demoTimer); return; }
+      const ts = (Date.now()-t0)/1000;
+      if ((ts > 30 && ts < 70) || (ts > 110 && ts < 125)) return; // sin señal
+      const q = RU.puntoEn(d); nuevaPosicion({lat:q[0]+(Math.random()-.5)*0.00008, lng:q[1]+(Math.random()-.5)*0.00008, ts:Date.now()}); }, 2000);
     return;
   }
   const cfg = window.FIREBASE_CONFIG || {};

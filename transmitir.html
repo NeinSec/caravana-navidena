@@ -58,6 +58,8 @@
       <div>Última<b id="tUlt">—</b></div>
       <div>Precisión GPS<b id="prec">—</b></div>
       <div>Pantalla activa<b id="wl">—</b></div>
+      <div>Conexión<b id="cx">—</b></div>
+      <div>Pendientes<b id="pend">0</b></div>
     </div>
   </div>
   <div class="aviso">
@@ -72,11 +74,12 @@
 
 <script src="config.js"></script>
 <script src="rutas.js"></script>
+<script src="ruta-util.js"></script>
 <script type="module">
 const V='10.12.2';
 const {initializeApp} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-app.js`);
 const {getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-auth.js`);
-const {getDatabase, ref, set, remove, serverTimestamp} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-database.js`);
+const {getDatabase, ref, set, remove, serverTimestamp, onValue, get} = await import(`https://www.gstatic.com/firebasejs/${V}/firebase-database.js`);
 const $ = id => document.getElementById(id);
 const app = initializeApp(window.FIREBASE_CONFIG);
 const auth = getAuth(app), db = getDatabase(app);
@@ -105,23 +108,49 @@ async function pedirPantalla(){
 }
 document.addEventListener('visibilitychange', ()=>{ if (document.visibilityState==='visible' && watch!==null) pedirPantalla(); });
 
+// avance y velocidad sobre el recorrido, calculados en el celular (siguen sirviendo aunque la señal se corte)
+let RU = null, sAv = 0, histV = [], vel = 0, conectado = true, pendientes = 0, porEnviar = null;
+function prepararRuta(){ RU = new Ruta(window.RUTAS[ruta()]); sAv = 0; histV = []; vel = 0; }
+onValue(ref(db, '.info/connected'), s => {
+  conectado = !!s.val();
+  $('cx').textContent = conectado ? 'En línea' : 'Sin señal';
+  $('cx').className = conectado ? 'ok' : 'err';
+  if (!conectado && watch!==null) msg('Sin señal de datos: se guarda la última ubicación y se envía apenas vuelva la señal. El mapa público estima la posición mientras tanto.','err');
+  if (conectado && porEnviar){ const d = porEnviar; porEnviar = null; d.ts = serverTimestamp(); subir(d); ultimoEnvio = Date.now(); }
+});
 async function enviar(p){
   const now = Date.now();
   if (now - ultimoEnvio < 5000) return;
   ultimoEnvio = now;
-  try {
-    await set(ref(db, `caravana/${ruta()}/pos`), {lat:+p.coords.latitude.toFixed(6), lng:+p.coords.longitude.toFixed(6),
-      acc:Math.round(p.coords.accuracy||0), ts:serverTimestamp()});
+  if (!RU) prepararRuta();
+  const pos = [p.coords.latitude, p.coords.longitude];
+  const r = RU.avanzar(pos, sAv); sAv = r.s;
+  histV.push({t: now, s: sAv}); histV = histV.filter(h => now - h.t <= 120000);
+  if (histV.length > 1){ const h0 = histV[0], dt = (now - h0.t)/1000; if (dt >= 20) vel = Math.max(0, Math.min(6, (sAv - h0.s)/dt)); }
+  const dato = {lat:+pos[0].toFixed(6), lng:+pos[1].toFixed(6), acc:Math.round(p.coords.accuracy||0),
+    s: Math.round(sAv), v: Math.round(vel*100)/100, tc: now, ts: serverTimestamp()};
+  if (!conectado){ // sin señal: guardar solo la más reciente y enviarla al volver la señal
+    porEnviar = dato; $('pend').textContent = '1 (esperando señal)'; return;
+  }
+  subir(dato);
+}
+function subir(dato){
+  pendientes++; $('pend').textContent = pendientes;
+  set(ref(db, `caravana/${ruta()}/pos`), dato).then(()=>{
+    pendientes = Math.max(0, pendientes-1); $('pend').textContent = pendientes;
     n++; $('nEnv').textContent=n; $('tUlt').textContent=new Date().toLocaleTimeString('es-CL');
-    msg('Transmitiendo en vivo ✔','ok');
-  } catch(e){ msg('Error al enviar: '+(e.code||e.message)+'. Revisa la conexión de datos.','err'); }
+    if (conectado) msg('Transmitiendo en vivo ✔','ok');
+  }).catch(e => { pendientes = Math.max(0, pendientes-1); $('pend').textContent = pendientes; msg('Error al enviar: '+(e.code||e.message),'err'); });
 }
 
 $('iniciar').onclick = async ()=>{
   if (!('geolocation' in navigator)) { msg('Este teléfono no permite usar el GPS en el navegador.','err'); return; }
   msg('Activando GPS…');
-  try { await set(ref(db, `caravana/${ruta()}/estado`), 'en_ruta'); }
-  catch(e){ msg('Sin permiso para transmitir con esta cuenta ('+(e.code||'error')+').','err'); return; }
+  prepararRuta();
+  // si se reinicia a mitad de recorrido, retomar el avance guardado
+  try { const g = await Promise.race([get(ref(db, `caravana/${ruta()}/pos/s`)), new Promise(r=>setTimeout(()=>r(null),4000))]);
+        if (g && typeof g.val() === 'number') sAv = g.val(); } catch(e){}
+  set(ref(db, `caravana/${ruta()}/estado`), 'en_ruta').catch(e => msg('Sin permiso para transmitir con esta cuenta ('+(e.code||'error')+'). Cierra sesión y vuelve a entrar.','err'));
   await pedirPantalla();
   watch = navigator.geolocation.watchPosition(p=>{
       ultimaPos=p; $('prec').textContent = Math.round(p.coords.accuracy)+' m'; enviar(p);
@@ -144,7 +173,7 @@ $('finalizar').onclick = async ()=>{
   detener(); await set(ref(db, `caravana/${ruta()}/estado`), 'finalizada'); msg('Recorrido marcado como terminado 🏁','ok');
 };
 $('reiniciar').onclick = async ()=>{
-  if (!confirm('¿Borrar la ubicación y el estado guardados de este recorrido? Úsalo solo después de una prueba.')) return;
+  if ((prompt('Esto borra la ubicación del recorrido y el mapa público vuelve a "desde las 18:30". Úsalo solo después de una prueba, nunca durante la caravana.\n\nEscribe BORRAR para confirmar:')||'').trim().toUpperCase() !== 'BORRAR') return;
   detener(); await remove(ref(db, `caravana/${ruta()}`)); n=0; $('nEnv').textContent='0'; msg('Datos de prueba borrados.','ok');
 };
 </script>
